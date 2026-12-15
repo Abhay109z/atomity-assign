@@ -5,7 +5,6 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
-import { createServer as createViteServer } from 'vite';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import {
   CONTENT_TYPES,
@@ -19,7 +18,7 @@ import {
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = process.env.NGINX_PORT ? 3000 : Number(process.env.PORT) || 3000;
 const MEDIA_DIR = path.resolve(process.cwd(), process.env.MEDIA_STORAGE_DIR ?? './data/media');
 const BOOTSTRAP_ADMIN_EMAIL = 'abhayk78554@gmail.com';
 
@@ -461,6 +460,7 @@ async function startServer() {
 
   // --- Frontend Serving (Vite Dev Middleware or Production Static Dist) ---
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

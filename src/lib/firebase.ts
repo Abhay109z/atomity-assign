@@ -1,33 +1,22 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
+  collection,
+  getDocs,
   getFirestore,
-  initializeFirestore,
-  type Firestore,
-} from 'firebase/firestore';
+  limit,
+  query,
+  where,
+} from 'firebase/firestore/lite';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const ADMIN_EMAIL = 'abhayk78554@gmail.com';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
-function createFirestoreInstance(): Firestore {
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-      },
-      firebaseConfig.firestoreDatabaseId,
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-}
-
-export const db = createFirestoreInstance();
+// Use Firestore Lite (pure HTTPS REST) so reads, writes, and transactions never hang
+// behind buffering proxies or firewalls that block persistent WebChannel streams.
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
@@ -88,7 +77,12 @@ export function handleFirestoreError(
 
 async function testConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const probe = query(
+      collection(db, 'posts'),
+      where('status', '==', 'PUBLISHED'),
+      limit(1),
+    );
+    await getDocs(probe);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
