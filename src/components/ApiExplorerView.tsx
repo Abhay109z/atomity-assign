@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Play, Send } from 'lucide-react';
+import type { ContentItem } from '../shared/contentTypes';
 import type { DemoStepResult } from '../lib/cmsStore';
+import { publicApiRequest } from '../lib/publicApi';
 
 interface ApiExplorerViewProps {
   isAdmin: boolean;
+  localPreviewPosts?: ContentItem[] | null;
   demoSteps: DemoStepResult[];
   seeding: boolean;
   onRunDemoSeed: () => Promise<void>;
@@ -17,11 +20,12 @@ const PRESET_ENDPOINTS = [
   { label: 'Published docs (ordered)', path: '/api/v1/content/docs?sort=order&size=20' },
   { label: 'Published KB articles', path: '/api/v1/content/kb?size=10' },
   { label: 'Single news by slug', path: '/api/v1/content/news/slug/introducing-atomity-cms' },
-  { label: 'Non-existent slug (404)', path: '/api/v1/content/news/slug/unpublished-draft-example' },
+  { label: 'Incomplete draft (404)', path: '/api/v1/content/career/slug/frontend-documentation-intern' },
 ];
 
 export function ApiExplorerView({
   isAdmin,
+  localPreviewPosts = null,
   demoSteps,
   seeding,
   onRunDemoSeed,
@@ -37,40 +41,39 @@ export function ApiExplorerView({
   } | null>(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
 
-  const runRequest = async (targetPath: string) => {
-    const cleanPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
-    setEndpointPath(cleanPath);
-    setLoading(true);
-    const start = performance.now();
-    try {
-      const resp = await fetch(cleanPath);
-      const durationMs = Math.round(performance.now() - start);
-      const text = await resp.text();
-      let formatted = text;
+  const runRequest = useCallback(
+    async (targetPath: string) => {
+      const cleanPath = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+      setEndpointPath(cleanPath);
+      setLoading(true);
+      const start = performance.now();
       try {
-        formatted = JSON.stringify(JSON.parse(text), null, 2);
-      } catch {
-        // Keep plain text
+        const resp = await publicApiRequest(cleanPath, localPreviewPosts);
+        setResult({
+          status: resp.status,
+          durationMs: resp.durationMs,
+          body: JSON.stringify(resp.data, null, 2),
+          path: cleanPath,
+        });
+      } catch (err) {
+        setResult({
+          status: 0,
+          durationMs: Math.round(performance.now() - start),
+          body: err instanceof Error ? err.message : 'Request failed',
+          path: cleanPath,
+        });
+      } finally {
+        setLoading(false);
       }
-      setResult({
-        status: resp.status,
-        durationMs,
-        body: formatted,
-        path: cleanPath,
-      });
-    } catch (err) {
-      setResult({
-        status: 0,
-        durationMs: Math.round(performance.now() - start),
-        body: err instanceof Error ? err.message : 'Request failed',
-        path: cleanPath,
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [localPreviewPosts],
+  );
 
-  const curlCommand = `curl -s '${window.location.origin}${endpointPath}'`;
+  useEffect(() => {
+    void runRequest('/api/v1/content-types');
+  }, [runRequest]);
+
+  const curlCommand = `curl -s '${typeof window !== 'undefined' ? window.location.origin : ''}${endpointPath}'`;
 
   const handleCopyCurl = async () => {
     await navigator.clipboard.writeText(curlCommand);
@@ -99,17 +102,15 @@ export function ApiExplorerView({
             >
               Open example website
             </button>
-            {isAdmin && (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => void onRunDemoSeed()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                {seeding ? 'Running verification…' : 'Run demo seed'}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void onRunDemoSeed()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {seeding ? 'Running verification…' : isAdmin ? 'Run demo seed' : 'Run verification'}
+            </button>
           </div>
         </div>
 

@@ -27,6 +27,7 @@ import {
   type ValidationIssue,
 } from '../shared/contentTypes';
 import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from './firebase';
+import { hasExpressBackend, publicApiRequest } from './publicApi';
 
 export class VersionConflictError extends Error {
   public readonly serverVersion: number;
@@ -484,6 +485,12 @@ export async function uploadMediaAsset(
   caption: string,
   user: User,
 ): Promise<MediaAsset> {
+  const backendAvailable = await hasExpressBackend();
+  if (!backendAvailable) {
+    throw new Error(
+      'Direct local-disk image upload requires the full-stack Node server. Open the development server URL or use the Media Library seed images.',
+    );
+  }
   const idToken = await user.getIdToken();
   const form = new FormData();
   form.append('file', file);
@@ -689,7 +696,7 @@ export async function runDemoSeedFlow(
     },
   });
 
-  const draftResp = await fetch(`/api/v1/content/news/slug/${probeSlug}`);
+  const draftResp = await publicApiRequest(`/api/v1/content/news/slug/${probeSlug}`);
   if (draftResp.status !== 404) {
     pushStep({
       id: 'draft-hidden',
@@ -1086,9 +1093,9 @@ export async function runDemoSeedFlow(
   });
 
   const [typesRes, careerRes, newsSlugRes] = await Promise.all([
-    fetch('/api/v1/content-types'),
-    fetch('/api/v1/content/career?size=10'),
-    fetch('/api/v1/content/news/slug/introducing-atomity-cms'),
+    publicApiRequest('/api/v1/content-types'),
+    publicApiRequest<{ total?: number }>('/api/v1/content/career?size=10'),
+    publicApiRequest<{ title?: string }>('/api/v1/content/news/slug/introducing-atomity-cms'),
   ]);
 
   if (!typesRes.ok || !careerRes.ok || !newsSlugRes.ok) {
@@ -1102,8 +1109,8 @@ export async function runDemoSeedFlow(
     return steps;
   }
 
-  const careerJson = (await careerRes.json()) as { total?: number };
-  const newsJson = (await newsSlugRes.json()) as { title?: string };
+  const careerJson = careerRes.data;
+  const newsJson = newsSlugRes.data;
 
   pushStep({
     id: 'verify-public-api',

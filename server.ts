@@ -19,7 +19,7 @@ import {
 
 dotenv.config();
 
-const PORT = Number(process.env.PORT ?? 3000);
+const PORT = 3000;
 const MEDIA_DIR = path.resolve(process.cwd(), process.env.MEDIA_STORAGE_DIR ?? './data/media');
 const BOOTSTRAP_ADMIN_EMAIL = 'abhayk78554@gmail.com';
 
@@ -465,6 +465,7 @@ async function startServer() {
       server: {
         middlewareMode: true,
         allowedHosts: true,
+        hmr: process.env.DISABLE_HMR !== 'true',
       },
       appType: 'spa',
     });

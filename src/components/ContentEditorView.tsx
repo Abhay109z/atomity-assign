@@ -15,7 +15,9 @@ import {
 import type { User } from 'firebase/auth';
 import {
   CONTENT_TYPES_BY_KEY,
+  sanitizePostFields,
   slugify,
+  validateForPublish,
   type ContentItem,
   type ContentTypeKey,
   type FieldDefinition,
@@ -42,7 +44,9 @@ import { MediaPickerModal } from './MediaPickerModal';
 interface ContentEditorViewProps {
   initialPost: ContentItem;
   mediaAssets: MediaAsset[];
-  user: User;
+  user: User | null;
+  localMode?: boolean;
+  existingPosts?: ContentItem[];
   onBack: () => void;
   onPostUpdated: (post: ContentItem) => void;
   onPostDeleted: (postId: string) => void;
@@ -67,6 +71,8 @@ export function ContentEditorView({
   initialPost,
   mediaAssets,
   user,
+  localMode = false,
+  existingPosts = [],
   onBack,
   onPostUpdated,
   onPostDeleted,
@@ -176,6 +182,32 @@ export function ContentEditorView({
     setFeedback(null);
     setValidationIssues([]);
     try {
+      if (localMode) {
+        const cleanSlug = slug.trim() ? slugify(slug) : '';
+        if (
+          cleanSlug &&
+          existingPosts.some(
+            (p) => p.type === serverPost.type && p.slug === cleanSlug && p.id !== serverPost.id,
+          )
+        ) {
+          throw new Error(`Slug "${cleanSlug}" is already used by another ${serverPost.type} item.`);
+        }
+        const now = new Date().toISOString();
+        const updated: ContentItem = {
+          ...serverPost,
+          title: title.trim(),
+          slug: cleanSlug,
+          excerpt: excerpt.trim(),
+          body,
+          fields: sanitizePostFields(serverPost.type, fields),
+          version: serverPost.version + 1,
+          updatedAt: now,
+        };
+        syncFromServerPost(updated);
+        setFeedback({ kind: 'success', text: `Draft saved (v${updated.version}).` });
+        return;
+      }
+
       const updated = await saveDraftPost(serverPost.id, serverPost.version, serverPost.type, {
         title,
         slug,
@@ -197,6 +229,56 @@ export function ContentEditorView({
     setFeedback(null);
     setValidationIssues([]);
     try {
+      if (localMode) {
+        const cleanSlug = slugify(slug || title);
+        const cleanFields = sanitizePostFields(serverPost.type, fields);
+        const issues = validateForPublish({
+          type: serverPost.type,
+          title: title.trim(),
+          slug: cleanSlug,
+          body,
+          fields: cleanFields,
+        });
+        if (
+          cleanSlug &&
+          existingPosts.some(
+            (p) => p.type === serverPost.type && p.slug === cleanSlug && p.id !== serverPost.id,
+          )
+        ) {
+          issues.push({
+            field: 'slug',
+            label: 'Slug',
+            message: `Slug "${cleanSlug}" is already used by another ${serverPost.type} item.`,
+          });
+        }
+        if (issues.length > 0) {
+          throw new PublishValidationError(issues);
+        }
+        const now = new Date().toISOString();
+        const updated: ContentItem = {
+          ...serverPost,
+          title: title.trim(),
+          slug: cleanSlug,
+          excerpt: excerpt.trim(),
+          body,
+          fields: cleanFields,
+          status: 'PUBLISHED',
+          version: serverPost.version + 1,
+          updatedAt: now,
+          publishedAt: serverPost.publishedAt ?? now,
+          archivedAt: null,
+        };
+        syncFromServerPost(updated);
+        setFeedback({
+          kind: 'success',
+          text:
+            serverPost.status === 'PUBLISHED'
+              ? `Published item updated (v${updated.version}). Changes are immediately live on the public API.`
+              : `Published (v${updated.version}). Now live at /api/v1/content/${updated.type}/slug/${updated.slug}.`,
+        });
+        return;
+      }
+
       const updated = await publishPost(serverPost.id, serverPost.version, serverPost.type, {
         title,
         slug: slug || slugify(title),
@@ -223,7 +305,14 @@ export function ContentEditorView({
     setSaving(true);
     setFeedback(null);
     try {
-      const updated = await unpublishPost(serverPost.id, serverPost.version);
+      const updated = localMode
+        ? {
+            ...serverPost,
+            status: 'DRAFT' as const,
+            version: serverPost.version + 1,
+            updatedAt: new Date().toISOString(),
+          }
+        : await unpublishPost(serverPost.id, serverPost.version);
       syncFromServerPost(updated);
       setFeedback({
         kind: 'success',
@@ -241,7 +330,16 @@ export function ContentEditorView({
     setSaving(true);
     setFeedback(null);
     try {
-      const updated = await archivePost(serverPost.id, serverPost.version);
+      const now = new Date().toISOString();
+      const updated = localMode
+        ? {
+            ...serverPost,
+            status: 'ARCHIVED' as const,
+            version: serverPost.version + 1,
+            updatedAt: now,
+            archivedAt: now,
+          }
+        : await archivePost(serverPost.id, serverPost.version);
       syncFromServerPost(updated);
       setFeedback({
         kind: 'success',
@@ -258,7 +356,15 @@ export function ContentEditorView({
     setSaving(true);
     setFeedback(null);
     try {
-      const updated = await restoreArchivedPost(serverPost.id, serverPost.version);
+      const updated = localMode
+        ? {
+            ...serverPost,
+            status: 'DRAFT' as const,
+            version: serverPost.version + 1,
+            updatedAt: new Date().toISOString(),
+            archivedAt: null,
+          }
+        : await restoreArchivedPost(serverPost.id, serverPost.version);
       syncFromServerPost(updated);
       setFeedback({
         kind: 'success',
@@ -274,7 +380,9 @@ export function ContentEditorView({
   const handleDelete = async () => {
     setSaving(true);
     try {
-      await deletePost(serverPost.id);
+      if (!localMode) {
+        await deletePost(serverPost.id);
+      }
       onPostDeleted(serverPost.id);
     } catch (err) {
       handleError(err);
@@ -285,6 +393,12 @@ export function ContentEditorView({
   const handleReloadLatest = async () => {
     setSaving(true);
     try {
+      if (localMode) {
+        const match = existingPosts.find((p) => p.id === serverPost.id) ?? serverPost;
+        syncFromServerPost(match);
+        setFeedback({ kind: 'success', text: `Reloaded latest revision (v${match.version}).` });
+        return;
+      }
       const fresh = await getPostById(serverPost.id);
       if (fresh) {
         syncFromServerPost(fresh);

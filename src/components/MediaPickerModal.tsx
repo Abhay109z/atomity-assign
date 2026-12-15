@@ -75,7 +75,9 @@ export function MediaPickerModal({
           <div>
             <h2 className="text-base font-semibold text-slate-900">Insert image from Media Library</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Select an existing library image or upload a new file to local storage.
+              {user
+                ? 'Select an existing library image or upload a new file to local storage.'
+                : 'Select an existing studio image below, or sign in as Admin to upload new files.'}
             </p>
           </div>
           <button
@@ -109,6 +111,7 @@ export function MediaPickerModal({
           <button
             type="button"
             disabled={uploading || !user}
+            title={user ? 'Upload image to local disk' : 'Sign in as Admin to upload new images'}
             onClick={() => fileInputRef.current?.click()}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
           >

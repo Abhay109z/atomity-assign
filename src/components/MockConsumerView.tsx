@@ -7,6 +7,7 @@ import {
   type ContentItem,
   type ContentTypeKey,
 } from '../shared/contentTypes';
+import { publicApiRequest } from '../lib/publicApi';
 import { TiptapRenderer } from './TiptapRenderer';
 
 interface PublicListItem {
@@ -24,6 +25,7 @@ interface PublicListItem {
 interface MockConsumerViewProps {
   initialType?: ContentTypeKey;
   initialSlug?: string | null;
+  localPreviewPosts?: ContentItem[] | null;
   onOpenAdmin: () => void;
   onOpenApiExplorer: () => void;
 }
@@ -42,6 +44,7 @@ function formatPublishedDate(iso: string | null): string {
 export function MockConsumerView({
   initialType = 'news',
   initialSlug = null,
+  localPreviewPosts = null,
   onOpenAdmin,
   onOpenApiExplorer,
 }: MockConsumerViewProps) {
@@ -60,50 +63,60 @@ export function MockConsumerView({
     setSelectedSlug(initialSlug);
   }, [initialType, initialSlug]);
 
-  const fetchList = useCallback(async (type: ContentTypeKey) => {
-    setLoadingList(true);
-    setErrorMessage(null);
-    try {
-      const sortParam = type === 'docs' ? '&sort=order' : '';
-      const resp = await fetch(`/api/v1/content/${type}?size=50${sortParam}`);
-      if (!resp.ok) {
-        throw new Error(`Public API returned HTTP ${resp.status}`);
-      }
-      const data = (await resp.json()) as { items?: PublicListItem[] };
-      setItems(data.items ?? []);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to reach public content API.');
-      setItems([]);
-    } finally {
-      setLoadingList(false);
-    }
-  }, []);
-
-  const fetchArticle = useCallback(async (type: ContentTypeKey, slug: string) => {
-    setLoadingArticle(true);
-    setNotFoundStatus(null);
-    setErrorMessage(null);
-    try {
-      const resp = await fetch(`/api/v1/content/${type}/slug/${encodeURIComponent(slug)}`);
-      if (resp.status === 404) {
-        setArticle(null);
-        setNotFoundStatus(
-          `HTTP 404 — No published ${type} item exists for slug "${slug}". It may have been unpublished or archived.`,
+  const fetchList = useCallback(
+    async (type: ContentTypeKey) => {
+      setLoadingList(true);
+      setErrorMessage(null);
+      try {
+        const sortParam = type === 'docs' ? '&sort=order' : '';
+        const resp = await publicApiRequest<{ items?: PublicListItem[] }>(
+          `/api/v1/content/${type}?size=50${sortParam}`,
+          localPreviewPosts,
         );
-        return;
+        if (!resp.ok) {
+          throw new Error(`Public API returned HTTP ${resp.status}`);
+        }
+        setItems(resp.data.items ?? []);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Unable to reach public content API.');
+        setItems([]);
+      } finally {
+        setLoadingList(false);
       }
-      if (!resp.ok) {
-        throw new Error(`Public API returned HTTP ${resp.status}`);
+    },
+    [localPreviewPosts],
+  );
+
+  const fetchArticle = useCallback(
+    async (type: ContentTypeKey, slug: string) => {
+      setLoadingArticle(true);
+      setNotFoundStatus(null);
+      setErrorMessage(null);
+      try {
+        const resp = await publicApiRequest<ContentItem>(
+          `/api/v1/content/${type}/slug/${encodeURIComponent(slug)}`,
+          localPreviewPosts,
+        );
+        if (resp.status === 404) {
+          setArticle(null);
+          setNotFoundStatus(
+            `HTTP 404 — No published ${type} item exists for slug "${slug}". It may have been unpublished or archived.`,
+          );
+          return;
+        }
+        if (!resp.ok) {
+          throw new Error(`Public API returned HTTP ${resp.status}`);
+        }
+        setArticle(resp.data);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to fetch published item.');
+        setArticle(null);
+      } finally {
+        setLoadingArticle(false);
       }
-      const data = (await resp.json()) as ContentItem;
-      setArticle(data);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to fetch published item.');
-      setArticle(null);
-    } finally {
-      setLoadingArticle(false);
-    }
-  }, []);
+    },
+    [localPreviewPosts],
+  );
 
   useEffect(() => {
     void fetchList(activeType);

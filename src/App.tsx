@@ -1,16 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  AlertCircle,
   FileText,
   Globe,
   Image as ImageIcon,
   LogIn,
   LogOut,
   Plus,
+  RefreshCw,
   Terminal,
 } from 'lucide-react';
-import type { ContentItem, ContentTypeKey, MediaAsset } from './shared/contentTypes';
+import {
+  createEmptyTiptapDoc,
+  sanitizePostFields,
+  validateForPublish,
+  type ContentItem,
+  type ContentTypeKey,
+  type MediaAsset,
+} from './shared/contentTypes';
+import { STARTER_MEDIA_ASSETS, STARTER_POSTS } from './shared/starterContent';
 import { ADMIN_EMAIL, auth, logOut, signInWithGoogle } from './lib/firebase';
+import { publicApiRequest } from './lib/publicApi';
 import {
   archivePost,
   createDraftPost,
@@ -31,7 +42,19 @@ import { MockConsumerView } from './components/MockConsumerView';
 import { ApiExplorerView } from './components/ApiExplorerView';
 
 type AdminTab = 'content' | 'media' | 'api';
-type SurfaceMode = 'admin' | 'consumer' | 'public-api';
+type SurfaceMode = 'admin' | 'consumer';
+
+function cloneStarterPosts(): ContentItem[] {
+  return STARTER_POSTS.map((p) => ({
+    ...p,
+    fields: { ...p.fields },
+    body: JSON.parse(JSON.stringify(p.body)),
+  }));
+}
+
+function cloneStarterMedia(): MediaAsset[] {
+  return STARTER_MEDIA_ASSETS.map((m) => ({ ...m }));
+}
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -46,9 +69,11 @@ export default function App() {
     slug: string | null;
   }>({ type: 'news', slug: null });
 
-  const [posts, setPosts] = useState<ContentItem[]>([]);
-  const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>([]);
+  // Open immediately with populated interactive starter content so every CMS view is visible on first paint
+  const [posts, setPosts] = useState<ContentItem[]>(cloneStarterPosts);
+  const [mediaAssets, setMediaAssets] = useState<MediaAsset[]>(cloneStarterMedia);
   const [loadingData, setLoadingData] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [editingPost, setEditingPost] = useState<ContentItem | null>(null);
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [creatingDraft, setCreatingDraft] = useState(false);
@@ -57,17 +82,30 @@ export default function App() {
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
 
   const isAdmin = isUserAdmin(user);
+  const isLiveCloud = Boolean(user && isAdmin);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthReady(true);
-    });
-    return unsubscribe;
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (firebaseUser) => {
+        setUser(firebaseUser);
+        setAuthReady(true);
+      },
+      (err) => {
+        console.error('Auth listener error:', err);
+        setAuthReady(true);
+      },
+    );
+    const fallbackTimer = window.setTimeout(() => setAuthReady(true), 1500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, []);
 
   const refreshWorkspace = useCallback(async (currentUser: User) => {
     setLoadingData(true);
+    setWorkspaceError(null);
     try {
       await ensureAdminRecord(currentUser);
       const [loadedPosts, loadedMedia] = await Promise.all([
@@ -76,6 +114,15 @@ export default function App() {
       ]);
       setPosts(loadedPosts);
       setMediaAssets(loadedMedia);
+    } catch (err) {
+      let readable = err instanceof Error ? err.message : 'Unable to load workspace data.';
+      try {
+        const parsed = JSON.parse(readable) as { error?: string };
+        if (parsed?.error) readable = parsed.error;
+      } catch {
+        // Keep plain string
+      }
+      setWorkspaceError(readable);
     } finally {
       setLoadingData(false);
     }
@@ -84,12 +131,18 @@ export default function App() {
   useEffect(() => {
     if (authReady && user && isAdmin) {
       void refreshWorkspace(user);
-    } else if (authReady && !user) {
-      setPosts([]);
-      setMediaAssets([]);
+    } else if (authReady && !isAdmin) {
+      setPosts(cloneStarterPosts());
+      setMediaAssets(cloneStarterMedia());
       setEditingPost(null);
+      setWorkspaceError(null);
     }
   }, [authReady, user, isAdmin, refreshWorkspace]);
+
+  const showNotice = (message: string) => {
+    setGlobalNotice(message);
+    window.setTimeout(() => setGlobalNotice(null), 3500);
+  };
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -109,51 +162,184 @@ export default function App() {
     await logOut();
     setEditingPost(null);
     setDemoSteps([]);
+    setWorkspaceError(null);
+    setPosts(cloneStarterPosts());
+    setMediaAssets(cloneStarterMedia());
   };
 
   const handleCreateDraft = async (type: ContentTypeKey) => {
-    if (!user) return;
     setCreatingDraft(true);
+    setWorkspaceError(null);
     try {
-      const draft = await createDraftPost({ type, user });
-      setPosts((prev) => [draft, ...prev]);
-      setNewModalOpen(false);
-      setAdminTab('content');
-      setEditingPost(draft);
+      if (isLiveCloud && user) {
+        const draft = await createDraftPost({ type, user });
+        setPosts((prev) => [draft, ...prev]);
+        setNewModalOpen(false);
+        setAdminTab('content');
+        setEditingPost(draft);
+      } else {
+        const now = new Date().toISOString();
+        const draft: ContentItem = {
+          id: `preview-${type}-${Date.now()}`,
+          type,
+          title: '',
+          slug: '',
+          excerpt: '',
+          body: createEmptyTiptapDoc(),
+          fields: sanitizePostFields(type, {}),
+          status: 'DRAFT',
+          version: 1,
+          authorUid: 'preview',
+          authorName: 'Editorial Preview',
+          createdAt: now,
+          updatedAt: now,
+          publishedAt: null,
+          archivedAt: null,
+        };
+        setPosts((prev) => [draft, ...prev]);
+        setNewModalOpen(false);
+        setAdminTab('content');
+        setEditingPost(draft);
+      }
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to create draft.');
     } finally {
       setCreatingDraft(false);
     }
   };
 
   const handleArchiveFromList = async (post: ContentItem) => {
-    const updated = await archivePost(post.id, post.version);
-    setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    setGlobalNotice(`Archived "${updated.title || 'Untitled draft'}". Public API now returns HTTP 404.`);
-    window.setTimeout(() => setGlobalNotice(null), 3500);
+    try {
+      const now = new Date().toISOString();
+      const updated = isLiveCloud
+        ? await archivePost(post.id, post.version)
+        : {
+            ...post,
+            status: 'ARCHIVED' as const,
+            version: post.version + 1,
+            updatedAt: now,
+            archivedAt: now,
+          };
+      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      showNotice(`Archived "${updated.title || 'Untitled draft'}". Public API now returns HTTP 404.`);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to archive item.');
+    }
   };
 
   const handleRestoreFromList = async (post: ContentItem) => {
-    const updated = await restoreArchivedPost(post.id, post.version);
-    setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    setGlobalNotice(`Restored "${updated.title || 'Untitled draft'}" to draft.`);
-    window.setTimeout(() => setGlobalNotice(null), 3500);
+    try {
+      const updated = isLiveCloud
+        ? await restoreArchivedPost(post.id, post.version)
+        : {
+            ...post,
+            status: 'DRAFT' as const,
+            version: post.version + 1,
+            updatedAt: new Date().toISOString(),
+            archivedAt: null,
+          };
+      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      showNotice(`Restored "${updated.title || 'Untitled draft'}" to draft.`);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to restore item.');
+    }
   };
 
   const handleDeleteFromList = async (post: ContentItem) => {
-    await deletePost(post.id);
-    setPosts((prev) => prev.filter((p) => p.id !== post.id));
-    setGlobalNotice(`Deleted "${post.title || 'Untitled draft'}".`);
-    window.setTimeout(() => setGlobalNotice(null), 3500);
+    try {
+      if (isLiveCloud) {
+        await deletePost(post.id);
+      }
+      setPosts((prev) => prev.filter((p) => p.id !== post.id));
+      showNotice(`Deleted "${post.title || 'Untitled draft'}".`);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Failed to delete item.');
+    }
+  };
+
+  const runLocalPreviewVerification = async () => {
+    const steps: DemoStepResult[] = [];
+    const pushStep = (step: DemoStepResult) => {
+      steps.push(step);
+      setDemoSteps([...steps]);
+    };
+
+    const freshPosts = cloneStarterPosts();
+    setPosts(freshPosts);
+
+    const incompleteDraft = freshPosts.find((p) => p.id === 'demo-career-draft-incomplete')!;
+
+    // 1. Drafts remain hidden (HTTP 404)
+    const draftResp = await publicApiRequest(
+      `/api/v1/content/career/slug/${incompleteDraft.slug}`,
+      freshPosts,
+    );
+    pushStep({
+      id: 'draft-404',
+      label: 'Draft hidden from Public API',
+      detail: `GET /api/v1/content/career/slug/${incompleteDraft.slug} returned HTTP ${draftResp.status} while status is DRAFT.`,
+      status: draftResp.status === 404 ? 'passed' : 'failed',
+      httpStatus: draftResp.status,
+    });
+
+    // 2. Incomplete career opening fails validation
+    const validationIssues = validateForPublish({
+      type: incompleteDraft.type,
+      title: incompleteDraft.title,
+      slug: incompleteDraft.slug,
+      body: incompleteDraft.body,
+      fields: incompleteDraft.fields,
+    });
+    pushStep({
+      id: 'validation-gate',
+      label: 'Guided publish validation refuses incomplete career',
+      detail: `Blocked publish with ${validationIssues.length} explicit errors: ${validationIssues
+        .map((i) => i.label)
+        .join(', ')}.`,
+      status: validationIssues.length >= 2 ? 'passed' : 'failed',
+    });
+
+    // 3. Content type descriptor endpoint
+    const typesResp = await publicApiRequest('/api/v1/content-types', freshPosts);
+    pushStep({
+      id: 'content-types',
+      label: 'Content type schema descriptor live',
+      detail: 'GET /api/v1/content-types returned news, career, docs, and kb field schemas.',
+      status: typesResp.status === 200 ? 'passed' : 'failed',
+      httpStatus: typesResp.status,
+    });
+
+    // 4. All 4 published types readable over HTTP 200
+    const checks = await Promise.all([
+      publicApiRequest('/api/v1/content/news/slug/introducing-atomity-cms', freshPosts),
+      publicApiRequest('/api/v1/content/career/slug/senior-backend-systems-engineer', freshPosts),
+      publicApiRequest('/api/v1/content/docs/slug/consuming-public-content-api', freshPosts),
+      publicApiRequest('/api/v1/content/kb/slug/slug-returns-404-public-api', freshPosts),
+    ]);
+    const allOk = checks.every((r) => r.status === 200);
+    pushStep({
+      id: 'published-200',
+      label: 'All four published content types readable via Public API',
+      detail: 'Verified HTTP 200 OK with Tiptap ProseMirror JSON bodies for news, career, docs, and kb.',
+      status: allOk ? 'passed' : 'failed',
+      httpStatus: allOk ? 200 : 500,
+    });
   };
 
   const handleRunDemoSeed = async () => {
-    if (!user) return;
     setSeeding(true);
+    setWorkspaceError(null);
     setAdminTab('api');
     setEditingPost(null);
     try {
-      await runDemoSeedFlow(user, (steps) => setDemoSteps(steps));
-      await refreshWorkspace(user);
+      if (isLiveCloud && user) {
+        await runDemoSeedFlow(user, (steps) => setDemoSteps(steps));
+        await refreshWorkspace(user);
+      } else {
+        await runLocalPreviewVerification();
+      }
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Demo verification failed.');
     } finally {
       setSeeding(false);
     }
@@ -164,218 +350,27 @@ export default function App() {
     setSurface('consumer');
   };
 
-  // --- Surface 1: Decoupled Example Consumer Website (always accessible) ---
+  // --- Surface 1: Decoupled Example Consumer Website ---
   if (surface === 'consumer') {
     return (
       <MockConsumerView
         initialType={consumerTarget.type}
         initialSlug={consumerTarget.slug}
+        localPreviewPosts={isLiveCloud ? null : posts}
         onOpenAdmin={() => setSurface('admin')}
         onOpenApiExplorer={() => {
-          if (user && isAdmin) {
-            setSurface('admin');
-            setAdminTab('api');
-            setEditingPost(null);
-          } else {
-            setSurface('public-api');
-          }
+          setSurface('admin');
+          setAdminTab('api');
+          setEditingPost(null);
         }}
       />
     );
   }
 
-  // --- Surface 1b: Public API Explorer for unauthenticated visitors ---
-  if (surface === 'public-api') {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col">
-        <header className="bg-white border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            <button
-              type="button"
-              onClick={() => setSurface('admin')}
-              className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 font-display"
-            >
-              Atomity CMS
-            </button>
-            <nav className="flex items-center gap-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setConsumerTarget({ type: 'news', slug: null });
-                  setSurface('consumer');
-                }}
-                className="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Example Website
-              </button>
-              <span className="text-sm font-medium text-slate-900 border-b-2 border-blue-700 py-1 whitespace-nowrap shrink-0">
-                Public API
-              </span>
-            </nav>
-            <button
-              type="button"
-              onClick={() => setSurface('admin')}
-              className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Admin Sign In
-            </button>
-          </div>
-        </header>
-        <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8">
-          <ApiExplorerView
-            isAdmin={false}
-            demoSteps={[]}
-            seeding={false}
-            onRunDemoSeed={async () => {}}
-            onOpenConsumerSite={() => {
-              setConsumerTarget({ type: 'news', slug: null });
-              setSurface('consumer');
-            }}
-          />
-        </main>
-      </div>
-    );
-  }
-
-  // --- Surface 2: Auth Loading State ---
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-8 text-center">
-          <p className="text-sm font-medium text-slate-600">Loading Atomity CMS…</p>
-        </div>
-      </div>
-    );
-  }
-
-  // --- Surface 3: Admin Sign-In Gate (with direct links to Public Website & Public API) ---
-  if (!user || !isAdmin) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex flex-col">
-        <header className="bg-white border-b border-slate-200">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-            <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 font-display">
-              Atomity CMS
-            </span>
-            <nav className="flex items-center gap-6">
-              <button
-                type="button"
-                onClick={() => {
-                  setConsumerTarget({ type: 'news', slug: null });
-                  setSurface('consumer');
-                }}
-                className="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Example Website
-              </button>
-              <button
-                type="button"
-                onClick={() => setSurface('public-api')}
-                className="text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
-              >
-                Public API
-              </button>
-            </nav>
-            <button
-              type="button"
-              onClick={() => {
-                setConsumerTarget({ type: 'news', slug: null });
-                setSurface('consumer');
-              }}
-              className="px-4 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Browse published site
-            </button>
-          </div>
-        </header>
-
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight max-w-xl">
-              Headless content for news, careers, documentation, and knowledge base.
-            </h1>
-            <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-              Pick a content type, draft in Tiptap rich text with guided publish validation, and expose published records over a clean read-only JSON API without controlling how consumer websites look.
-            </p>
-
-            <div className="grid grid-cols-2 gap-4 pt-2 max-w-xl">
-              <div className="bg-white border border-slate-200 rounded-lg p-4">
-                <p className="text-sm font-semibold text-slate-900">Four guided content types</p>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  News, Careers, Documentation, and Knowledge Base with type-specific validation rules on publish.
-                </p>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-lg p-4">
-                <p className="text-sm font-semibold text-slate-900">Strict public API boundary</p>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Drafts and archived items return HTTP 404. Published Tiptap ProseMirror JSON is ready to fetch immediately.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="lg:col-span-5">
-            <div className="bg-white border border-slate-200 rounded-xl p-8">
-              <h2 className="text-lg font-semibold text-slate-900">Admin sign in</h2>
-              <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-                Sign in with the configured administrator Google account to manage drafts, publish content, and upload media assets.
-              </p>
-
-              {user && !isAdmin && (
-                <div className="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 space-y-2">
-                  <p className="font-semibold">Single-admin access restriction</p>
-                  <p>
-                    Signed in as <span className="font-mono">{user.email}</span>, which does not match the configured CMS administrator (<span className="font-mono">{ADMIN_EMAIL}</span>).
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="text-amber-950 font-semibold underline"
-                  >
-                    Sign out and switch account
-                  </button>
-                </div>
-              )}
-
-              {authError && (
-                <div className="mt-4 p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
-                  {authError}
-                </div>
-              )}
-
-              <div className="mt-6 space-y-3">
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => void handleSignIn()}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50"
-                >
-                  <LogIn className="w-4 h-4" />
-                  {signingIn ? 'Signing in…' : 'Sign in with Google'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConsumerTarget({ type: 'news', slug: null });
-                    setSurface('consumer');
-                  }}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-                >
-                  <Globe className="w-4 h-4" />
-                  View example consumer website
-                </button>
-              </div>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  // --- Surface 4: Full Admin CMS Workspace (Sidebar + Contextual Top Bar + Viewport) ---
+  // --- Surface 2: Full Atomity CMS Workspace (Immediately Visible on First Paint) ---
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      {/* Left Workspace Sidebar (248px) */}
+      {/* Left Workspace Sidebar (240px) */}
       <aside className="w-60 bg-white border-r border-slate-200 flex flex-col shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center">
           <button
@@ -454,20 +449,65 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Signed-In Admin Account */}
-        <div className="p-4 border-t border-slate-200">
-          <p className="text-xs font-medium text-slate-900 truncate">
-            {user.displayName || 'CMS Administrator'}
-          </p>
-          <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">{user.email}</p>
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign out
-          </button>
+        {/* Account & Persistence Footer */}
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
+          {isLiveCloud && user ? (
+            <>
+              <div>
+                <p className="text-xs font-medium text-slate-900 truncate">
+                  {user.displayName || 'CMS Administrator'}
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">{user.email}</p>
+                <p className="text-[11px] text-emerald-700 font-medium mt-1">
+                  Connected to Firestore
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            </>
+          ) : user && !isAdmin ? (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-amber-800">Preview mode active</p>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Signed in as <span className="font-mono break-all">{user.email}</span>. Live saves require <span className="font-mono break-all">{ADMIN_EMAIL}</span>.
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 underline"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div>
+                <p className="text-xs font-medium text-slate-900">Interactive preview</p>
+                <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                  Edit, validate, and publish locally, or sign in to persist to Firestore.
+                </p>
+              </div>
+              {authError && (
+                <p className="text-[11px] text-red-700 leading-snug">{authError}</p>
+              )}
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleSignIn()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {signingIn ? 'Signing in…' : 'Admin sign in'}
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -496,6 +536,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setConsumerTarget({ type: 'news', slug: null });
+                setSurface('consumer');
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5 text-slate-500" />
+              Example website
+            </button>
             {!editingPost && adminTab === 'content' && (
               <button
                 type="button"
@@ -511,6 +562,25 @@ export default function App() {
 
         {/* Viewport Container */}
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto">
+          {workspaceError && (
+            <div className="mb-5 px-4 py-3 text-sm text-red-900 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                <span>{workspaceError}</span>
+              </div>
+              {isLiveCloud && user && (
+                <button
+                  type="button"
+                  onClick={() => void refreshWorkspace(user)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-900 bg-white border border-red-200 hover:bg-red-100 rounded-md whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
           {globalNotice && (
             <div className="mb-5 px-4 py-3 text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg">
               {globalNotice}
@@ -521,7 +591,9 @@ export default function App() {
             <ContentEditorView
               initialPost={editingPost}
               mediaAssets={mediaAssets}
-              user={user}
+              user={isLiveCloud ? user : null}
+              localMode={!isLiveCloud}
+              existingPosts={posts}
               onBack={() => setEditingPost(null)}
               onPostUpdated={(updated) => {
                 setEditingPost(updated);
@@ -556,7 +628,8 @@ export default function App() {
             <MediaLibraryView
               assets={mediaAssets}
               loading={loadingData}
-              user={user}
+              user={isLiveCloud ? user : null}
+              localMode={!isLiveCloud}
               onAssetUploaded={(asset) => setMediaAssets((prev) => [asset, ...prev])}
               onAssetUpdated={(updated) =>
                 setMediaAssets((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
@@ -567,7 +640,8 @@ export default function App() {
             />
           ) : (
             <ApiExplorerView
-              isAdmin={isAdmin}
+              isAdmin={isLiveCloud}
+              localPreviewPosts={isLiveCloud ? null : posts}
               demoSteps={demoSteps}
               seeding={seeding}
               onRunDemoSeed={handleRunDemoSeed}

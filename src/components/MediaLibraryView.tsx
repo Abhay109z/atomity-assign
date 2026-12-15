@@ -7,7 +7,8 @@ import { deleteMediaAsset, updateMediaMetadata, uploadMediaAsset } from '../lib/
 interface MediaLibraryViewProps {
   assets: MediaAsset[];
   loading: boolean;
-  user: User;
+  user: User | null;
+  localMode?: boolean;
   onAssetUploaded: (asset: MediaAsset) => void;
   onAssetUpdated: (asset: MediaAsset) => void;
   onAssetDeleted: (assetId: string) => void;
@@ -29,6 +30,7 @@ export function MediaLibraryView({
   assets,
   loading,
   user,
+  localMode = false,
   onAssetUploaded,
   onAssetUpdated,
   onAssetDeleted,
@@ -65,6 +67,11 @@ export function MediaLibraryView({
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (localMode || !user) {
+      setUploadError('Sign in with the administrator Google account in the sidebar to upload new files to local disk storage.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
     setUploading(true);
     setUploadError('');
     try {
@@ -85,8 +92,15 @@ export function MediaLibraryView({
     if (!selected) return;
     setSavingMeta(true);
     try {
-      await updateMediaMetadata(selected.id, { alt: editAlt, caption: editCaption });
-      const updated = { ...selected, alt: editAlt.trim(), caption: editCaption.trim() };
+      if (!localMode && user) {
+        await updateMediaMetadata(selected.id, { alt: editAlt, caption: editCaption });
+      }
+      const updated = {
+        ...selected,
+        alt: editAlt.trim(),
+        caption: editCaption.trim(),
+        updatedAt: new Date().toISOString(),
+      };
       setSelected(updated);
       onAssetUpdated(updated);
     } finally {
@@ -98,7 +112,9 @@ export function MediaLibraryView({
     if (!selected) return;
     setSavingMeta(true);
     try {
-      await deleteMediaAsset(selected, user);
+      if (!localMode && user) {
+        await deleteMediaAsset(selected, user);
+      }
       onAssetDeleted(selected.id);
       setSelected(null);
       setConfirmDelete(false);
@@ -142,7 +158,13 @@ export function MediaLibraryView({
           <button
             type="button"
             disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (localMode || !user) {
+                setUploadError('Sign in with the administrator Google account in the sidebar to upload new files to local disk storage.');
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
           >
             <Upload className="w-4 h-4" />
@@ -152,7 +174,7 @@ export function MediaLibraryView({
       </div>
 
       {uploadError && (
-        <div className="px-4 py-3 text-sm text-red-800 bg-red-50 border border-red-200 rounded-lg">
+        <div className="px-4 py-3 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
           {uploadError}
         </div>
       )}
