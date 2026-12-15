@@ -1,0 +1,6 @@
+{
+  "name": "Atomity CMS",
+  "description": "Headless CMS for product-adjacent content: news, career openings, documentation, and knowledge-base articles with Tiptap rich text, guided publish validation, media library, public read-only API, and example consumer site.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

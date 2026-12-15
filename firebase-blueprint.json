@@ -1,0 +1,244 @@
+{
+  "entities": {
+    "ContentItem": {
+      "title": "ContentItem",
+      "description": "A CMS content item belonging to one of the four content types (news, career, docs, kb) with Tiptap ProseMirror JSON body, guided type fields, status lifecycle, and optimistic locking version.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique document identifier"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["news", "career", "docs", "kb"],
+          "description": "Content type key"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Editorial title"
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(|[a-z0-9]+(?:-[a-z0-9]+)*)$",
+          "description": "URL-safe slug unique within content type"
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Short summary shown in listings and feeds"
+        },
+        "body": {
+          "type": "object",
+          "description": "Tiptap / ProseMirror JSON document stored as a native Firestore map"
+        },
+        "fields": {
+          "type": "object",
+          "description": "Type-specific guided metadata fields"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"],
+          "description": "Publication lifecycle status"
+        },
+        "version": {
+          "type": "number",
+          "description": "Optimistic concurrency version counter incremented on every save"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the creator"
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Public editorial byline name (non-PII)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp"
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published, or null"
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when archived, or null"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "title",
+        "slug",
+        "excerpt",
+        "body",
+        "fields",
+        "status",
+        "version",
+        "authorUid",
+        "authorName",
+        "createdAt",
+        "updatedAt",
+        "publishedAt",
+        "archivedAt"
+      ]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Image asset stored in the Atomity CMS media library for insertion into rich-text documents.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique media identifier"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stored filename on disk"
+        },
+        "originalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Original uploaded filename"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Relative URL path used by the CMS and consumer websites"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "image/gif"],
+          "description": "Validated image MIME type"
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "File size in bytes"
+        },
+        "alt": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Accessible alternative text"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Optional editorial caption"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["PUBLIC"],
+          "description": "Public visibility flag for published content references"
+        },
+        "uploadedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the uploader"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server upload timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-modified timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "filename",
+        "originalName",
+        "url",
+        "mimeType",
+        "sizeBytes",
+        "alt",
+        "caption",
+        "visibility",
+        "uploadedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized CMS administrator profile (PII isolated to admin-only access).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified administrator email"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Administrator display name"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["ADMIN"],
+          "description": "Administrator role"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ContentItem" },
+      "description": "All CMS content items across news, career, docs, and kb. Public reads strictly restricted to PUBLISHED documents; full lifecycle managed by verified admin."
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaAsset" },
+      "description": "Uploaded image library metadata. Publicly readable for published articles; mutations strictly restricted to verified admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Isolated administrator account registry (contains PII email; readable only by self or bootstrap admin)."
+    }
+  }
+}

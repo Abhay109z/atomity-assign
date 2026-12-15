@@ -1,0 +1,268 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'abhayk78554@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidPost(data) {
+      return data.keys().hasAll([
+          'id', 'type', 'title', 'slug', 'excerpt', 'body', 'fields',
+          'status', 'version', 'authorUid', 'authorName',
+          'createdAt', 'updatedAt', 'publishedAt', 'archivedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'type', 'title', 'slug', 'excerpt', 'body', 'fields',
+          'status', 'version', 'authorUid', 'authorName',
+          'createdAt', 'updatedAt', 'publishedAt', 'archivedAt'
+        ])
+        && isValidId(data.id)
+        && data.type is string && data.type.size() <= 32
+        && data.type in ['news', 'career', 'docs', 'kb']
+        && data.title is string && data.title.size() <= 240
+        && data.slug is string && data.slug.size() <= 160
+        && data.slug.matches('^(|[a-z0-9]+(?:-[a-z0-9]+)*)$')
+        && data.excerpt is string && data.excerpt.size() <= 600
+        && data.body is map && data.body.size() <= 10
+        && data.body.keys().hasAll(['type'])
+        && data.body.type is string && data.body.type.size() <= 32 && data.body.type == 'doc'
+        && data.fields is map && data.fields.size() <= 30
+        && data.status is string && data.status.size() <= 16
+        && data.status in ['DRAFT', 'PUBLISHED', 'ARCHIVED']
+        && data.version is int && data.version >= 1 && data.version <= 1000000
+        && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128
+        && data.authorName is string && data.authorName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (data.publishedAt == null || data.publishedAt is timestamp)
+        && (data.archivedAt == null || data.archivedAt is timestamp);
+    }
+
+    function isValidMedia(data) {
+      return data.keys().hasAll([
+          'id', 'filename', 'originalName', 'url', 'mimeType', 'sizeBytes',
+          'alt', 'caption', 'visibility', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'filename', 'originalName', 'url', 'mimeType', 'sizeBytes',
+          'alt', 'caption', 'visibility', 'uploadedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 200
+        && data.originalName is string && data.originalName.size() >= 1 && data.originalName.size() <= 200
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 500
+        && data.url.matches('^(/media/|/src/assets/images/|https://).*$')
+        && data.mimeType is string && data.mimeType.size() <= 64
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 10485760
+        && data.alt is string && data.alt.size() <= 300
+        && data.caption is string && data.caption.size() <= 400
+        && data.visibility is string && data.visibility.size() <= 16 && data.visibility == 'PUBLIC'
+        && data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.role is string && data.role.size() <= 16 && data.role == 'ADMIN'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /posts/{postId} ---
+    match /posts/{postId} {
+      // Public API & Consumer Website can ONLY ever read PUBLISHED posts; Admins can read all statuses.
+      allow get: if isValidId(postId) && (existing().status == 'PUBLISHED' || isAdmin());
+      allow list: if existing().status == 'PUBLISHED' || isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(postId)
+        && isValidPost(incoming())
+        && incoming().id == postId
+        && incoming().authorUid == request.auth.uid
+        && incoming().status == 'DRAFT'
+        && incoming().version == 1
+        && incoming().publishedAt == null
+        && incoming().archivedAt == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(postId)
+        && isValidPost(incoming())
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().version == existing().version + 1
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && (
+          // Action 1: Save draft edits
+          (
+            existing().status == 'DRAFT'
+            && incoming().status == 'DRAFT'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'slug', 'excerpt', 'body', 'fields', 'authorName', 'version', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 2: Publish draft (must have title and slug)
+          (
+            existing().status == 'DRAFT'
+            && incoming().status == 'PUBLISHED'
+            && incoming().title.size() >= 1
+            && incoming().slug.size() >= 1
+            && incoming().publishedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'slug', 'excerpt', 'body', 'fields', 'authorName', 'status', 'publishedAt', 'version', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 3: Update an already published post
+          (
+            existing().status == 'PUBLISHED'
+            && incoming().status == 'PUBLISHED'
+            && incoming().title.size() >= 1
+            && incoming().slug.size() >= 1
+            && incoming().publishedAt == existing().publishedAt
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'slug', 'excerpt', 'body', 'fields', 'authorName', 'version', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 4: Unpublish back to draft
+          (
+            existing().status == 'PUBLISHED'
+            && incoming().status == 'DRAFT'
+            && incoming().publishedAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'publishedAt', 'version', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 5: Archive draft or published post
+          (
+            existing().status in ['DRAFT', 'PUBLISHED']
+            && incoming().status == 'ARCHIVED'
+            && incoming().archivedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'archivedAt', 'version', 'updatedAt'
+            ])
+          )
+          ||
+          // Action 6: Admin restore archived post back to draft
+          (
+            existing().status == 'ARCHIVED'
+            && incoming().status == 'DRAFT'
+            && incoming().archivedAt == null
+            && incoming().publishedAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'archivedAt', 'publishedAt', 'version', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(postId) && isAdmin();
+    }
+
+    // --- Collection: /media/{mediaId} ---
+    match /media/{mediaId} {
+      allow get: if isValidId(mediaId) && (existing().visibility == 'PUBLIC' || isAdmin());
+      allow list: if existing().visibility == 'PUBLIC' || isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(mediaId)
+        && isValidMedia(incoming())
+        && incoming().id == mediaId
+        && incoming().uploadedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(mediaId)
+        && isValidMedia(incoming())
+        && incoming().id == existing().id
+        && incoming().filename == existing().filename
+        && incoming().url == existing().url
+        && incoming().mimeType == existing().mimeType
+        && incoming().sizeBytes == existing().sizeBytes
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['alt', 'caption', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(mediaId) && isAdmin();
+    }
+
+    // --- Collection: /admins/{adminId} (PII Isolated) ---
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().uid == adminId
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isBootstrapAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(adminId)
+        && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}
